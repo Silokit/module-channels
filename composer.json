@@ -1,0 +1,61 @@
+{
+    "name": "silokit/module-channels",
+    "description": "SiloKit Channels (Application Platform, Gate 4; SK-ARCH-13): Inbound channel connections, webhooks and normalization. Skeleton only.",
+    "type": "library",
+    "license": "proprietary",
+    "keywords": [
+        "silokit",
+        "channels",
+        "webhooks",
+        "whatsapp",
+        "sms"
+    ],
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Silokit/module-core-contracts"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Silokit/module-core"
+        }
+    ],
+    "minimum-stability": "dev",
+    "prefer-stable": true,
+    "require": {
+        "php": "^8.2",
+        "silokit/module-core-contracts": "^0.1@dev"
+    },
+    "require-dev": {
+        "opis/json-schema": "^2.3",
+        "phpunit/phpunit": "^11.5",
+        "silokit/module-core": "^0.1@dev",
+        "symfony/yaml": "^7.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "SiloKit\\Channels\\": "src/Channels/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "SiloKit\\Channels\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "conformance": "phpunit --testsuite conformance"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
+        },
+        "silokit": {
+            "module-type": "channels",
+            "contracts-version": "0.2.0"
+        }
+    }
+}

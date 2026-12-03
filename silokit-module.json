@@ -1,0 +1,27 @@
+{
+    "name": "channels",
+    "version": "0.1.0",
+    "class": "optional",
+    "contracts_version": "^0.2",
+    "core_constraint": "^0.1",
+    "dependencies": [],
+    "capabilities": [
+        {
+            "id": "channels.extension",
+            "extension_contract": "SiloKit\\Contracts\\Module\\Extension",
+            "extension_contract_version": "0.2.0"
+        }
+    ],
+    "permissions": {
+        "database": "none",
+        "network_hosts": [],
+        "secrets": [],
+        "actions": []
+    },
+    "events": {
+        "publishes": [],
+        "subscribes": []
+    },
+    "owner": "silokit-channels",
+    "isolation": "in_process_trusted"
+}
