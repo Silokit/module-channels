@@ -1,6 +1,6 @@
 {
     "name": "silokit/module-channels",
-    "description": "SiloKit Channels (Application Platform, Gate 4; SK-ARCH-13): Inbound channel connections, webhooks and normalization. Skeleton only.",
+    "description": "SiloKit Channels (D60): WhatsApp in from Meta and Twilio. Signatures checked over the raw request, each message sealed and stored once, handed to the application one sender at a time with a channel assertion. Not yet tried against a real provider.",
     "type": "library",
     "license": "proprietary",
     "keywords": [
@@ -24,6 +24,8 @@
     "prefer-stable": true,
     "require": {
         "php": "^8.2",
+        "ext-pdo": "*",
+        "ext-sodium": "*",
         "silokit/module-core-contracts": "^0.1@dev"
     },
     "require-dev": {

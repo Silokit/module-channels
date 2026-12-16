@@ -7,19 +7,34 @@
     "dependencies": [],
     "capabilities": [
         {
-            "id": "channels.extension",
-            "extension_contract": "SiloKit\\Contracts\\Module\\Extension",
-            "extension_contract_version": "0.2.0"
+            "id": "channels.channels",
+            "extension_contract": "SiloKit\\Contracts\\Channels\\Channels",
+            "extension_contract_version": "0.1.0"
+        },
+        {
+            "id": "channels.conversations",
+            "extension_contract": "SiloKit\\Contracts\\Channels\\Conversations",
+            "extension_contract_version": "0.1.0"
         }
     ],
     "permissions": {
-        "database": "none",
+        "database": "via_core_repositories",
         "network_hosts": [],
-        "secrets": [],
-        "actions": []
+        "secrets": [
+            "vault://channels"
+        ],
+        "actions": [
+            "CONFIGURE",
+            "HAND_ON",
+            "PURGE",
+            "READ",
+            "RECEIVE_WEBHOOK"
+        ]
     },
     "events": {
-        "publishes": [],
+        "publishes": [
+            "InboundMessageReceived"
+        ],
         "subscribes": []
     },
     "owner": "silokit-channels",

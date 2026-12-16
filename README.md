@@ -1,6 +1,6 @@
 # silokit/module-channels: Channels
 
-> **Status: SCAFFOLD. Interfaces and implementation are not yet complete. Read the architecture and open decisions before contributing.**
+> **Status: 0.1.0-dev. WhatsApp inbound (Meta Cloud API and Twilio) is built and PostgreSQL-tested under [D60](https://github.com/Silokit/docs/blob/main/decisions.md#d60) (amendment v12.1.27). Other channels are not built.**
 
 | | |
 | --- | --- |
@@ -8,7 +8,7 @@
 | **Composer** | `silokit/module-channels` |
 | **Platform** | Application Platform |
 | **Scheduled** | Gate 4 ([D33](https://github.com/Silokit/docs/blob/main/decisions.md#d33)) |
-| **Status** | SCAFFOLDED, 0.1.0-dev, not released |
+| **Status** | 0.1.0-dev, WhatsApp inbound built, not released |
 | **Owner** | TBD (`silokit-channels`) |
 | **Architecture** | [SK-ARCH-13 v13.0 Rev 3](https://github.com/Silokit/docs/blob/main/spec/sk-arch-13-r3-PROPOSED.md) §8.1; this module approved by the BDFL on 3 Dec 2026 ([D37](https://github.com/Silokit/docs/blob/main/decisions.md#d37)) |
 
@@ -56,13 +56,14 @@ tables (SK-ARCH-13 §20). The manifest declares no module dependencies yet.
 
 | Capability | Contract | Status |
 | --- | --- | --- |
-| `channels.extension` | `SiloKit\Contracts\Module\Extension` (Registry entry: `ChannelsExtension`) | Implemented (placeholder) |
-| The responsibilities in §2 | To be drafted in `Silokit/contracts`, then `module-core-contracts` | Proposed |
+| `channels.channels` | `SiloKit\Contracts\Channels\Channels` (`ChannelService`): connections, pause/resume, templates, settings, `receive`, `handOnDue`, `purgeClosed` | Built (WhatsApp) |
+| `channels.conversations` | `SiloKit\Contracts\Channels\Conversations`: the 24-hour window, templates and sending connection that `module-communications` checks before a WhatsApp send | Built |
+
+The app routes `/webhooks/channels/{connection_id}` and calls `receive` with the Silo's service context; it registers an `InboundHandler` and runs `handOnDue` from its scheduler.
 
 ## 8. Events
 
-Proposed: `channel.message_received`, `channel.delivery_receipt`. To be drafted in the contracts event catalogue. Every event is versioned, carries Silo and correlation context, goes through the
-Outbox and never carries secrets (SK-ARCH-13 §13).
+`InboundMessageReceived.v1`, through the Outbox, without content. Every event is versioned, carries Silo and correlation context and never carries secrets (SK-ARCH-13 §13).
 
 ## 9. Security and isolation
 
@@ -70,8 +71,7 @@ Every inbound webhook is verified before it is recorded. A channel identity maps
 
 Deny by default: every action passes Core Policy and is audited. Never Raw: no raw database, HTTP,
 shell or environment access outside approved adapters; Sniffer Dog's install scan enforces this.
-The manifest grants **no** database, network, secret or Policy-action permissions yet; widen it only
-together with the code and tests that need it.
+The manifest grants database access through Core repositories, the `vault://channels` secrets and the actions CONFIGURE, HAND_ON, PURGE, READ and RECEIVE_WEBHOOK; it declares no network access, because the module never calls a provider.
 
 ## 10. Persistence and lifecycle
 
@@ -87,20 +87,16 @@ Silo-isolation tests (SK-ARCH-13 §22.2). Adapters must pass the canonical confo
 
 ## 12. Development status
 
-- **Exists:** the Registry entry (`src/Channels/ChannelsExtension.php`), a least-privilege manifest
-  (`silokit-module.json`), a unit test that the extension and manifest names match, a conformance
-  test that validates the manifest against contracts 0.2.0, and CI.
-- **Missing:** everything in §2. Nothing in §2 is built.
-- **Verified:** `composer test` passes; Core's Registry accepts the module.
+- **Built (D60):** Meta `X-Hub-Signature-256` and Twilio `X-Twilio-Signature` verification; Meta's subscribe handshake; intake once per (connection, provider message id); content sealed per Silo (XChaCha20-Poly1305) and erased when closed; one sender at a time in the provider's send order; flood cap (default 30 a minute); handler retries 30·2^(n−1) s, five attempts; the 24-hour window; delivery failures handed to `module-communications`; test connections refused where live money is on (`production` until a signed live-money record exists). A forged or wrong-number webhook is answered 400 and reported to Sniffer Dog.
+- **Tests:** unit, manifest conformance, and 8 PostgreSQL integration tests (`SILOKIT_TEST_PG_DSN`), covering forgery, replay, isolation, order, retries, flood cap, purge and the database guards.
+- **Missing:** SMS, web chat, attachments (recorded as `unsupported`), Meta's own number in production.
 
 ## 13. Where to start
 
-1. Read this README, `docs/architecture.md` and SK-ARCH-13 §8.1.
-2. Draft the normalized inbound message and channel-connection schemas in `Silokit/contracts`
-3. Add the PHP interfaces in `module-core-contracts`
-4. Build a test adapter and the webhook verification path, with replay and forgery tests
-5. Add Silo-isolation and Policy tests before any feature code.
-6. Open an ADR in `docs/decisions/` before changing a boundary above.
+1. Read this README, `docs/architecture.md`, SK-ARCH-13 §8.1 and the v12.1.27 amendment in `Silokit/contracts`.
+2. `src/Channels/ChannelService.php` is the whole service; `Postgres/PgChannelRecords.php` its SQL; `database/migrations/silo/0001_channels.sql` its tables.
+3. The rules (signatures, normalising, order, retries) are in `module-core-contracts` `ChannelRules`, checked against the contracts' vectors.
+4. Open an ADR in `docs/decisions/` before changing a boundary above.
 
 ```bash
 COMPOSER=composer.local.json composer install   # path repos to ../module-core-contracts and ../module-core
@@ -110,6 +106,6 @@ composer test
 
 ## 14. Open decisions
 
-- Which channels ship at Gate 4 (WhatsApp and SMS first?)
+- Which channels follow WhatsApp (SMS next?)
 - Where channel sessions end and conversation threads begin
 - Every interface below is proposed until it is approved in `Silokit/contracts`.

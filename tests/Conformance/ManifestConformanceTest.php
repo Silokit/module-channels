@@ -15,8 +15,8 @@ final class ManifestConformanceTest extends ContractsTestCase
         $v->resolver()->registerPrefix('https://silokit.local/contracts/', self::dir() . '/');
         self::assertTrue($v->validate($manifest, 'https://silokit.local/contracts/schemas/module/manifest.schema.json')->isValid());
         self::assertSame('optional', $manifest->class);
-        self::assertSame('none', $manifest->permissions->database, 'skeleton: no database access until the module has contracts and tests');
-        self::assertSame([], $manifest->permissions->network_hosts);
-        self::assertSame([], $manifest->permissions->secrets);
+        self::assertSame('via_core_repositories', $manifest->permissions->database, 'through Core\'s units of work only');
+        self::assertSame([], $manifest->permissions->network_hosts, 'channels receives; it calls no provider (module-communications sends)');
+        self::assertSame(['vault://channels'], $manifest->permissions->secrets);
     }
 }
