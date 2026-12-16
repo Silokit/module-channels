@@ -2,6 +2,7 @@
 
 ## Unreleased (0.1.0-dev)
 
+- A PostgreSQL test on a clock with microseconds (the rules refused fractional times; fixed in module-core-contracts).
 - `composer.json` names the provider (`extra.silokit.provider`), so Core's Boot finds the module; a unit test checks it.
   Found by Rankini's handler.
 - A create request's `webhook_url` may contain `{connection_id}` once; `createConnection` fills in the new id before

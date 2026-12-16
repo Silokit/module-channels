@@ -162,6 +162,22 @@ final class ChannelsPgTest extends PgTestCase
         self::$admin->exec('TRUNCATE channel_inbound, channel_windows');
     }
 
+    public function testARealClockWithMicrosecondsHandsOnInOrder(): void
+    {
+        $silo = Contexts::service('SILO-CHAN-U');
+        $c = $this->meta($silo, '106540352242927');
+        // A real clock has microseconds: received_at and the window keep them through timestamptz.
+        self::$clock->set('2026-12-16T08:00:00.250001Z');
+        $this->channels->receive($silo, $c, self::metaPost(self::metaBody([self::metaText('wamid.U1', '27821234500', 'MENU', 1797408000)], '106540352242927')));
+        self::$clock->set('2026-12-16T08:00:00.75Z');
+        $this->channels->receive($silo, $c, self::metaPost(self::metaBody([self::metaText('wamid.U2', '27821234500', '1', 1797408000)], '106540352242927')));
+        self::$clock->set('2026-12-16T08:00:01.000001Z');
+        self::assertSame(2, $this->channels->handOnDue($silo, $this->handler));
+        self::assertSame(['MENU', '1'], $this->handler->texts(), 'same provider second: received order decides');
+        self::assertSame('2026-12-16T08:00:00.75Z', $this->channels->lastInboundAt($silo, $c, \SiloKit\Contracts\Communications\Recipient::of('whatsapp', '+27821234500')));
+        self::$admin->exec('TRUNCATE channel_inbound, channel_windows');
+    }
+
     public function testTheFloodCapClosesExtraMessagesCapped(): void
     {
         $silo = Contexts::service('SILO-CHAN-F');
