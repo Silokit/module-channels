@@ -57,7 +57,8 @@
         },
         "silokit": {
             "module-type": "channels",
-            "contracts-version": "0.2.0"
+            "contracts-version": "0.2.0",
+            "provider": "SiloKit\\Channels\\ChannelsModule"
         }
     }
 }
