@@ -197,6 +197,7 @@ final class ChannelsPgTest extends PgTestCase
         self::assertSame(['meta', 'EAAG-test'], [$sending->provider, $sending->secret('access_token')]);
         self::assertStringNotContainsString('EAAG', print_r($sending, true));
         foreach ([['secret_refs' => ['app_secret' => 'plain-secret', 'verify_token' => 'vault://x', 'access_token' => 'vault://y']], ['webhook_url' => 'http://insecure.example/h'],
+            ['webhook_url' => 'https://rankini.example/{connection_id}/{connection_id}'], ['webhook_url' => 'https://rankini.example/{silo_id}'],
             ['graph_api_version' => null]] as $bad) {
             try {
                 $this->channels->createConnection($a, array_merge(self::metaRequest('106540352242999'), $bad), self::key());
@@ -248,11 +249,9 @@ final class ChannelsPgTest extends PgTestCase
 
     private function twilio(SiloContext $silo): Id
     {
+        // The route names the connection, whose id does not exist yet: the server fills in {connection_id}.
         $c = $this->channels->createConnection($silo, self::twilioRequest(), self::key());
-        // The webhook URL names the connection, so it is fixed by the integration after creation; in tests, the id is known now.
-        self::$admin->exec("ALTER TABLE channel_connections DISABLE TRIGGER channel_connections_guard");
-        self::$admin->exec("UPDATE channel_connections SET webhook_url = 'https://rankini.example/hooks/whatsapp/{$c['connection_id']}' WHERE connection_id = '{$c['connection_id']}'");
-        self::$admin->exec("ALTER TABLE channel_connections ENABLE TRIGGER channel_connections_guard");
+        self::assertSame("https://rankini.example/hooks/whatsapp/{$c['connection_id']}", $c['webhook_url']);
 
         return Id::of(IdType::Connection, $c['connection_id']);
     }
@@ -269,7 +268,7 @@ final class ChannelsPgTest extends PgTestCase
     private static function twilioRequest(): array
     {
         return ['provider' => 'twilio', 'provider_number_ref' => '+14155238886', 'number' => '+14155238886', 'mode' => 'test', 'graph_api_version' => null,
-            'webhook_url' => 'https://rankini.example/hooks/whatsapp/pending', 'secret_refs' => ['account_sid' => 'vault://t/twilio/account_sid',
+            'webhook_url' => 'https://rankini.example/hooks/whatsapp/{connection_id}', 'secret_refs' => ['account_sid' => 'vault://t/twilio/account_sid',
                 'auth_token' => 'vault://t/twilio/auth_token'], 'reason' => 'Twilio sandbox'];
     }
 

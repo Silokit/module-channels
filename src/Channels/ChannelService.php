@@ -50,6 +50,9 @@ use SiloKit\Contracts\Time\Timestamp;
  */
 final class ChannelService implements Channels, Conversations
 {
+    /** In a create request's webhook_url: the new connection's id (contracts channels/create-connection-request). */
+    private const URL_ID = '{connection_id}';
+
     private const PRODUCER = 'module-channels';
     public const LEASE_SECONDS = 300;
     private const SECRETS = ['meta' => ['app_secret', 'verify_token', 'access_token'], 'twilio' => ['account_sid', 'auth_token']];
@@ -88,9 +91,10 @@ final class ChannelService implements Channels, Conversations
                 throw ContractViolation::validation('This number is already connected in this Silo.');
             }
             $now = $this->clock->now()->toString();
-            $c = ['connection_id' => Id::generate(IdType::Connection)->value, 'provider' => $r['provider'], 'provider_number_ref' => $r['provider_number_ref'],
+            $id = Id::generate(IdType::Connection)->value;
+            $c = ['connection_id' => $id, 'provider' => $r['provider'], 'provider_number_ref' => $r['provider_number_ref'],
                 'number_masked' => Recipient::of('whatsapp', $r['number'])->masked(), 'mode' => $r['mode'], 'graph_api_version' => $r['graph_api_version'],
-                'webhook_url' => $r['webhook_url'], 'secret_refs' => $r['secret_refs'], 'created_at' => $now];
+                'webhook_url' => str_replace(self::URL_ID, $id, $r['webhook_url']), 'secret_refs' => $r['secret_refs'], 'created_at' => $now];
             $this->records->insertConnection($tx, $c);
             $connection = $this->records->connection($tx, $c['connection_id']);
             $tx->audit()->record($context, 'CONFIGURE', 'channel_connection', $c['connection_id'], AuditResult::Success, $r['reason'], null,
@@ -550,6 +554,18 @@ final class ChannelService implements Channels, Conversations
         };
     }
 
+    /**
+     * An https URL, at most 2048 characters once filled in. It may hold `{connection_id}` once, which createConnection
+     * fills in with the new id: Twilio signs the exact URL, and a route that carries the id cannot be known earlier.
+     */
+    private static function webhookUrl(string $url): bool
+    {
+        $filled = str_replace(self::URL_ID, 'chn_' . str_repeat('0', 26), $url);
+
+        return substr_count($url, self::URL_ID) <= 1 && !str_contains($filled, '{') && !str_contains($filled, '}')
+            && str_starts_with($filled, 'https://') && \strlen($filled) <= 2048 && filter_var($filled, FILTER_VALIDATE_URL) !== false;
+    }
+
     /** @param array<string, mixed> $r @return array<string, mixed> */
     private static function connectionRequest(array $r): array
     {
@@ -563,8 +579,7 @@ final class ChannelService implements Channels, Conversations
             && \is_string($r['provider_number_ref'] ?? null)
             && preg_match($meta ? '/^[0-9]{5,32}$/D' : '/^\+[1-9][0-9]{6,14}$/D', $r['provider_number_ref']) === 1
             && ($meta ? \is_string($r['graph_api_version'] ?? null) && preg_match('/^v[0-9]{1,3}\.[0-9]$/D', $r['graph_api_version']) === 1 : ($r['graph_api_version'] ?? null) === null)
-            && \is_string($r['webhook_url'] ?? null) && str_starts_with($r['webhook_url'], 'https://') && \strlen($r['webhook_url']) <= 2048
-            && filter_var($r['webhook_url'], FILTER_VALIDATE_URL) !== false
+            && \is_string($r['webhook_url'] ?? null) && self::webhookUrl($r['webhook_url'])
             && \is_array($r['secret_refs'] ?? null) && self::reason($r['reason'] ?? null);
         $names = $ok ? array_keys($r['secret_refs']) : [];
         sort($names);
