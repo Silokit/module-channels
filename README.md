@@ -88,7 +88,7 @@ Silo-isolation tests (SK-ARCH-13 §22.2). Adapters must pass the canonical confo
 ## 12. Development status
 
 - **Built (D60):** Meta `X-Hub-Signature-256` and Twilio `X-Twilio-Signature` verification; Meta's subscribe handshake; intake once per (connection, provider message id); content sealed per Silo (XChaCha20-Poly1305) and erased when closed; one sender at a time in the provider's send order; flood cap (default 30 a minute); handler retries 30·2^(n−1) s, five attempts; the 24-hour window; delivery failures handed to `module-communications`; test connections refused where live money is on (`production` until a signed live-money record exists). A forged or wrong-number webhook is answered 400 and reported to Sniffer Dog.
-- **Tests:** unit, manifest conformance, and 8 PostgreSQL integration tests (`SILOKIT_TEST_PG_DSN`), covering forgery, replay, isolation, order, retries, flood cap, purge and the database guards.
+- **Tests:** unit, manifest conformance, and 9 PostgreSQL integration tests (`SILOKIT_TEST_PG_DSN`), covering forgery, replay, isolation, order, retries, flood cap, purge, the database guards, the `{connection_id}` placeholder and a clock with microseconds. Run with communications, module-auth and the bundle in Rankini's kernel (`47c276f`).
 - **Missing:** SMS, web chat, attachments (recorded as `unsupported`), Meta's own number in production.
 
 ## 13. Where to start
