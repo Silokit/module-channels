@@ -8,7 +8,7 @@ use SiloKit\Contracts\Channels\ChannelRules;
 use SiloKit\Contracts\Identifier\SiloId;
 
 /**
- * Rule channels.sealing: the sender and the content sealed together with XChaCha20-Poly1305 under the Silo's
+ * Rule channels.sealing: the sender, the content and an image's provider reference (D67) sealed together with XChaCha20-Poly1305 under the Silo's
  * key (HKDF from a vault secret), bound to the message's own fields. The current key seals; earlier keys still
  * open messages received before a rotation.
  *
@@ -35,11 +35,12 @@ final class InboundSealer
     }
 
     /** @param array<string, mixed> $row with inbound_id, silo_id, connection_id, provider_message_ref, key_id */
-    public function seal(array $row, #[\SensitiveParameter] string $sender, #[\SensitiveParameter] array $content): string
+    /** @param array{ref: string, sha256: ?string}|null $media an image's provider reference, never handed on */
+    public function seal(array $row, #[\SensitiveParameter] string $sender, #[\SensitiveParameter] array $content, #[\SensitiveParameter] ?array $media = null): string
     {
         $key = ChannelRules::sealKey($this->secrets[$row['key_id']] ?? throw new \LogicException('Unknown sealing key.'), SiloId::of($row['silo_id']));
         $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
-        $plain = json_encode(['sender' => $sender, 'content' => $content], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
+        $plain = json_encode(['sender' => $sender, 'content' => $content] + ($media !== null ? ['media' => $media] : []), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
         try {
             return $nonce . sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, ChannelRules::associatedData($row), $nonce, $key);
         } finally {
@@ -50,7 +51,8 @@ final class InboundSealer
 
     /**
      * @param array<string, mixed> $row the stored row
-     * @return array{0: string, 1: array<string, mixed>}|null sender and content, or null when it cannot be opened
+     * @return array{0: string, 1: array<string, mixed>, 2: array{ref: string, sha256: ?string}|null}|null sender, content and an
+     *         image's provider reference, or null when it cannot be opened
      */
     public function open(array $row): ?array
     {
@@ -74,6 +76,7 @@ final class InboundSealer
         $data = json_decode($plain, true);
         sodium_memzero($plain);
 
-        return \is_array($data) && \is_string($data['sender'] ?? null) && \is_array($data['content'] ?? null) ? [$data['sender'], $data['content']] : null;
+        return \is_array($data) && \is_string($data['sender'] ?? null) && \is_array($data['content'] ?? null)
+            ? [$data['sender'], $data['content'], \is_array($data['media'] ?? null) ? $data['media'] : null] : null;
     }
 }

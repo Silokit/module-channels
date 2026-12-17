@@ -1,6 +1,6 @@
 {
     "name": "channels",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "class": "optional",
     "contracts_version": "^0.2",
     "core_constraint": "^0.1",
@@ -9,7 +9,7 @@
         {
             "id": "channels.channels",
             "extension_contract": "SiloKit\\Contracts\\Channels\\Channels",
-            "extension_contract_version": "0.1.0"
+            "extension_contract_version": "0.2.0"
         },
         {
             "id": "channels.conversations",
@@ -19,12 +19,18 @@
     ],
     "permissions": {
         "database": "via_core_repositories",
-        "network_hosts": [],
+        "network_hosts": [
+            "api.twilio.com",
+            "graph.facebook.com",
+            "lookaside.fbsbx.com",
+            "*.twiliocdn.com"
+        ],
         "secrets": [
             "vault://channels"
         ],
         "actions": [
             "CONFIGURE",
+            "FETCH_MEDIA",
             "HAND_ON",
             "PURGE",
             "READ",

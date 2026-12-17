@@ -23,8 +23,8 @@ final class PgChannelRecords
     private const CONNECTION = 'connection_id, silo_id, provider, provider_number_ref, number_masked, mode, status, graph_api_version, webhook_url,
         secret_refs::text AS secret_refs, created_at, updated_at';
     private const INBOUND = 'inbound_id, connection_id, silo_id, provider, provider_message_ref, sender_masked, sender_fingerprint, type, status,
-        attempts, provider_sent_at, received_at, next_attempt_at, closed_at, key_id, sealed, claimed_at';
-    private const UPDATABLE = ['status', 'attempts', 'claimed_at', 'next_attempt_at', 'closed_at', 'sealed', 'sender_masked', 'sender_fingerprint'];
+        attempts, provider_sent_at, received_at, next_attempt_at, closed_at, media_cleanup, key_id, sealed, claimed_at';
+    private const UPDATABLE = ['status', 'attempts', 'claimed_at', 'next_attempt_at', 'closed_at', 'sealed', 'sender_masked', 'sender_fingerprint', 'media_cleanup'];
 
     public function lock(WorkTransaction $tx, string $name): void
     {
@@ -102,12 +102,12 @@ final class PgChannelRecords
     public function insertInbound(WorkTransaction $tx, array $row): bool
     {
         $q = $tx->connection()->prepare('INSERT INTO channel_inbound (inbound_id, connection_id, provider, provider_message_ref, sender_masked,
-                sender_fingerprint, type, key_id, sealed, provider_sent_at, received_at)
-            VALUES (:id, :c, :p, :ref, :masked, :fp, :type, :key, :sealed, :sent, :received)
+                sender_fingerprint, type, key_id, sealed, provider_sent_at, received_at, media_cleanup)
+            VALUES (:id, :c, :p, :ref, :masked, :fp, :type, :key, :sealed, :sent, :received, :cleanup)
             ON CONFLICT (silo_id, connection_id, provider_message_ref) DO NOTHING');
         foreach (['id' => $row['inbound_id'], 'c' => $row['connection_id'], 'p' => $row['provider'], 'ref' => $row['provider_message_ref'],
             'masked' => $row['sender_masked'], 'fp' => $row['sender_fingerprint'], 'type' => $row['type'], 'key' => $row['key_id'],
-            'sent' => $row['provider_sent_at'], 'received' => $row['received_at']] as $k => $v) {
+            'sent' => $row['provider_sent_at'], 'received' => $row['received_at'], 'cleanup' => $row['media_cleanup'] ?? 'none'] as $k => $v) {
             $q->bindValue($k, $v);
         }
         $q->bindValue('sealed', $row['sealed'], \PDO::PARAM_LOB);
@@ -203,27 +203,43 @@ final class PgChannelRecords
         return $v === false ? null : self::ts($v);
     }
 
-    /** @return array{flood_cap_per_minute: int, retention_days: int, reason: string}|null */
+    /** @return array{flood_cap_per_minute: int, retention_days: int, max_image_bytes: ?int, reason: string}|null */
     public function settings(WorkTransaction $tx): ?array
     {
-        $r = $tx->connection()->query('SELECT flood_cap_per_minute, retention_days, reason FROM channel_settings')->fetch(\PDO::FETCH_ASSOC);
+        $r = $tx->connection()->query('SELECT flood_cap_per_minute, retention_days, max_image_bytes, reason FROM channel_settings')->fetch(\PDO::FETCH_ASSOC);
 
-        return $r === false ? null : ['flood_cap_per_minute' => (int) $r['flood_cap_per_minute'], 'retention_days' => (int) $r['retention_days'], 'reason' => $r['reason']];
+        return $r === false ? null : ['flood_cap_per_minute' => (int) $r['flood_cap_per_minute'], 'retention_days' => (int) $r['retention_days'],
+            'max_image_bytes' => $r['max_image_bytes'] === null ? null : (int) $r['max_image_bytes'], 'reason' => $r['reason']];
     }
 
-    /** @param array{flood_cap_per_minute: int, retention_days: int, reason: string} $s */
+    /** @param array{flood_cap_per_minute: int, retention_days: int, max_image_bytes: ?int, reason: string} $s */
     public function saveSettings(WorkTransaction $tx, array $s): void
     {
-        $tx->connection()->prepare('INSERT INTO channel_settings (flood_cap_per_minute, retention_days, reason) VALUES (:cap, :days, :reason)
+        $tx->connection()->prepare('INSERT INTO channel_settings (flood_cap_per_minute, retention_days, max_image_bytes, reason) VALUES (:cap, :days, :img, :reason)
             ON CONFLICT (silo_id) DO UPDATE SET flood_cap_per_minute = EXCLUDED.flood_cap_per_minute, retention_days = EXCLUDED.retention_days,
-                reason = EXCLUDED.reason, updated_at = now()')
-            ->execute(['cap' => $s['flood_cap_per_minute'], 'days' => $s['retention_days'], 'reason' => $s['reason']]);
+                max_image_bytes = EXCLUDED.max_image_bytes, reason = EXCLUDED.reason, updated_at = now()')
+            ->execute(['cap' => $s['flood_cap_per_minute'], 'days' => $s['retention_days'], 'img' => $s['max_image_bytes'], 'reason' => $s['reason']]);
+    }
+
+    /**
+     * Closed Twilio images whose media Twilio has not yet been asked to delete (D67 I7), oldest first.
+     *
+     * @return list<array{inbound_id: string, connection_id: string, provider_message_ref: string}>
+     */
+    public function mediaToClean(WorkTransaction $tx, int $limit): array
+    {
+        $q = $tx->connection()->prepare("SELECT inbound_id, connection_id, provider_message_ref FROM channel_inbound
+            WHERE media_cleanup = 'pending' AND closed_at IS NOT NULL ORDER BY closed_at, inbound_id LIMIT :n");
+        $q->bindValue('n', $limit, \PDO::PARAM_INT);
+        $q->execute();
+
+        return $q->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     public function purgeClosed(WorkTransaction $tx, Timestamp $before, int $limit): int
     {
-        $q = $tx->connection()->prepare('DELETE FROM channel_inbound WHERE inbound_id IN (
-            SELECT inbound_id FROM channel_inbound WHERE closed_at < :before ORDER BY closed_at, inbound_id LIMIT :n)');
+        $q = $tx->connection()->prepare("DELETE FROM channel_inbound WHERE inbound_id IN (
+            SELECT inbound_id FROM channel_inbound WHERE closed_at < :before AND media_cleanup <> 'pending' ORDER BY closed_at, inbound_id LIMIT :n)");
         $q->bindValue('before', $before->toString());
         $q->bindValue('n', $limit, \PDO::PARAM_INT);
         $q->execute();
@@ -262,6 +278,7 @@ final class PgChannelRecords
             'provider_message_ref' => $r['provider_message_ref'], 'sender_masked' => $r['sender_masked'], 'sender_fingerprint' => $r['sender_fingerprint'],
             'type' => $r['type'], 'status' => $r['status'], 'attempts' => (int) $r['attempts'], 'provider_sent_at' => self::ts($r['provider_sent_at']),
             'received_at' => self::ts($r['received_at']), 'next_attempt_at' => $ts($r['next_attempt_at']), 'closed_at' => $ts($r['closed_at']),
+            'media_cleanup' => $r['media_cleanup'],
             'key_id' => $r['key_id'], 'sealed' => \is_string($sealed) ? $sealed : null, 'claimed_at' => $ts($r['claimed_at'])];
     }
 

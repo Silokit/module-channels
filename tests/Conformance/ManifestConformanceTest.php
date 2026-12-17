@@ -16,7 +16,9 @@ final class ManifestConformanceTest extends ContractsTestCase
         self::assertTrue($v->validate($manifest, 'https://silokit.local/contracts/schemas/module/manifest.schema.json')->isValid());
         self::assertSame('optional', $manifest->class);
         self::assertSame('via_core_repositories', $manifest->permissions->database, 'through Core\'s units of work only');
-        self::assertSame([], $manifest->permissions->network_hosts, 'channels receives; it calls no provider (module-communications sends)');
+        self::assertSame(['api.twilio.com', 'graph.facebook.com', 'lookaside.fbsbx.com', '*.twiliocdn.com'], $manifest->permissions->network_hosts,
+            'only the providers\' media hosts, to fetch and delete images (D67); module-communications sends');
+        self::assertContains('FETCH_MEDIA', $manifest->permissions->actions);
         self::assertSame(['vault://channels'], $manifest->permissions->secrets);
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SiloKit\Channels;
 
+use SiloKit\Channels\Media\CurlMediaHttp;
+use SiloKit\Channels\Media\MediaFetcher;
 use SiloKit\Channels\Postgres\PgChannelRecords;
 use SiloKit\Contracts\Channels\Channels;
 use SiloKit\Contracts\Channels\Conversations;
@@ -26,6 +28,8 @@ use SiloKit\Contracts\Module\Services;
  *   secrets.fingerprint: ≥32 bytes,
  *   secrets.vault: {vault reference: secret}, the connections' provider secrets (app secret, verify token, access
  *   token; Twilio account SID and auth token).
+ * Images (D67) are fetched with ext-curl from the providers' media hosts; without ext-curl fetchMedia answers
+ * MEDIA_UNAVAILABLE.
  * Live money is not yet enabled by a signed record (§21.2), so `production` counts as live money here: a test
  * connection (a provider sandbox) is refused there (rule channels.assertion).
  */
@@ -71,7 +75,8 @@ final class ChannelsModule implements Provider, Extension
             : null;
         try {
             $service = new ChannelService($services->work(), $services->authorization(), $services->clock(), new PgChannelRecords(),
-                new InboundSealer($sealing, $keyId), $fingerprint, $vault, $services->environment() === 'production', $services->signals(), $failures);
+                new InboundSealer($sealing, $keyId), $fingerprint, $vault, $services->environment() === 'production', $services->signals(), $failures,
+                \function_exists('curl_init') ? new MediaFetcher(new CurlMediaHttp()) : null);
         } catch (\InvalidArgumentException $e) {
             throw ContractViolation::validation($e->getMessage());
         }

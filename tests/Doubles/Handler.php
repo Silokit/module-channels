@@ -13,10 +13,15 @@ final class Handler implements InboundHandler
     /** @var list<InboundHandoff> */
     public array $handed = [];
     public int $failures = 0;
+    /** @var (\Closure(InboundHandoff): void)|null runs inside the hand-off, as an application's handler would (D67: fetchMedia) */
+    public ?\Closure $during = null;
 
     public function handle(InboundHandoff $handoff): void
     {
         $this->handed[] = $handoff;
+        if ($this->during !== null) {
+            ($this->during)($handoff);
+        }
         if ($this->failures > 0) {
             --$this->failures;
             throw new \RuntimeException('the application failed');

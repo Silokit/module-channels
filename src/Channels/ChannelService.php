@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SiloKit\Channels;
 
+use SiloKit\Channels\Media\MediaFetcher;
 use SiloKit\Channels\Postgres\PgChannelRecords;
 use SiloKit\Contracts\Audit\AuditResult;
 use SiloKit\Contracts\Channels\ChannelRules;
@@ -11,11 +12,13 @@ use SiloKit\Contracts\Channels\Channels;
 use SiloKit\Contracts\Channels\Conversations;
 use SiloKit\Contracts\Channels\InboundHandler;
 use SiloKit\Contracts\Channels\InboundHandoff;
+use SiloKit\Contracts\Channels\InboundMedia;
 use SiloKit\Contracts\Channels\WebhookAnswer;
 use SiloKit\Contracts\Channels\WebhookRequest;
 use SiloKit\Contracts\Channels\WhatsAppConnection;
 use SiloKit\Contracts\Communications\DeliveryFailures;
 use SiloKit\Contracts\Communications\Recipient;
+use SiloKit\Contracts\Communications\TransportFailure;
 use SiloKit\Contracts\Context\SiloContext;
 use SiloKit\Contracts\Database\SiloWork;
 use SiloKit\Contracts\Database\WorkTransaction;
@@ -44,8 +47,12 @@ use SiloKit\Contracts\Time\Timestamp;
  * calls the application's handler outside any unit of work, then records the outcome in another, erasing the sealed
  * part when the message closes.
  *
+ * Images (D67): fetchMedia() reaches the provider only while this worker is handing the message to the application's
+ * handler, for the principal that runs the worker, and records nothing of the bytes. A Twilio image's media is
+ * deleted at Twilio after the message closes, and again by purgeClosed() until Twilio confirms.
+ *
  * Policy: CONFIGURE and READ on `channel_connection`; RECEIVE_WEBHOOK on `channel_connection` for the integration's
- * operator; HAND_ON, READ and PURGE on `inbound_message`; CONFIGURE on `channel_settings`. Nothing audited, thrown,
+ * operator; HAND_ON, READ, FETCH_MEDIA and PURGE on `inbound_message`; CONFIGURE on `channel_settings`. Nothing audited, thrown,
  * logged or published carries a sender or content; only the record keeps the masked sender.
  */
 final class ChannelService implements Channels, Conversations
@@ -55,6 +62,9 @@ final class ChannelService implements Channels, Conversations
 
     private const PRODUCER = 'module-channels';
     public const LEASE_SECONDS = 300;
+
+    /** @var array<string, array{principal: string, media: array{ref: string, sha256: ?string}|null, claimed: ?string}> inbound id => the hand-off in progress */
+    private array $handing = [];
     private const SECRETS = ['meta' => ['app_secret', 'verify_token', 'access_token'], 'twilio' => ['account_sid', 'auth_token']];
 
     /**
@@ -72,6 +82,7 @@ final class ChannelService implements Channels, Conversations
         private readonly bool $liveMoney,
         private readonly ?SecuritySignals $signals = null,
         private readonly ?\Closure $failures = null,
+        private readonly ?MediaFetcher $media = null,
     ) {
         if (\strlen($fingerprintKey) < 32) {
             throw new \InvalidArgumentException('The fingerprint key has at least 32 bytes.');
@@ -157,12 +168,15 @@ final class ChannelService implements Channels, Conversations
     {
         $keys = array_keys($settings);
         sort($keys);
-        if ($keys !== ['flood_cap_per_minute', 'reason', 'retention_days'] || !\is_int($settings['flood_cap_per_minute']) || $settings['flood_cap_per_minute'] < 1
+        $image = $settings['max_image_bytes'] ?? ChannelRules::DEFAULT_MAX_IMAGE_BYTES;
+        if (array_values(array_diff($keys, ['max_image_bytes'])) !== ['flood_cap_per_minute', 'reason', 'retention_days'] || !\is_int($settings['flood_cap_per_minute']) || $settings['flood_cap_per_minute'] < 1
             || $settings['flood_cap_per_minute'] > 600 || !\is_int($settings['retention_days']) || $settings['retention_days'] < 1 || $settings['retention_days'] > 3650
+            || !\is_int($image) || $image < ChannelRules::MIN_MAX_IMAGE_BYTES || $image > ChannelRules::MAX_MAX_IMAGE_BYTES
             || !self::reason($settings['reason'])) {
-            throw ContractViolation::validation('Settings are {flood_cap_per_minute 1–600, retention_days 1–3650, reason}.');
+            throw ContractViolation::validation('Settings are {flood_cap_per_minute 1–600, retention_days 1–3650, max_image_bytes 1024–16777216 (optional), reason}.');
         }
-        $settings = ['flood_cap_per_minute' => $settings['flood_cap_per_minute'], 'retention_days' => $settings['retention_days'], 'reason' => $settings['reason']];
+        $settings = ['flood_cap_per_minute' => $settings['flood_cap_per_minute'], 'retention_days' => $settings['retention_days'],
+            'max_image_bytes' => $image, 'reason' => $settings['reason']];
 
         return $this->idempotent($context, 'setChannelSettings', $key, $settings, function (WorkTransaction $tx) use ($context, $settings): array {
             $this->authorization->authorize(new PolicyRequest($context, 'CONFIGURE', 'channel_settings', null), sensitive: true);
@@ -225,14 +239,57 @@ final class ChannelService implements Channels, Conversations
         return $count;
     }
 
+    public function fetchMedia(SiloContext $context, Id $inboundId): InboundMedia
+    {
+        if ($inboundId->type !== IdType::InboundMessage) {
+            throw ContractViolation::validation('An inbound message id is required.');
+        }
+        [$row, $connection, $cap] = $this->work->run($context, function (WorkTransaction $tx) use ($context, $inboundId): array {
+            $row = $this->records->inbound($tx, $inboundId->value) ?? throw new SiloKitException(ErrorCode::ResourceNotFound, 'No such inbound message in this Silo.');
+            $this->authorization->authorize(new PolicyRequest($context, 'FETCH_MEDIA', 'inbound_message', $row['inbound_id']));
+
+            return [$row, $this->records->connection($tx, $row['connection_id']), $this->settings($tx)['max_image_bytes']];
+        });
+        $handing = $this->handing[$row['inbound_id']] ?? null;
+        ChannelRules::assertMediaFetchable($handing === null || hash_equals($handing['principal'], $context->principal->id()->value),
+            $row['type'], $handing !== null ? $row['status'] : 'not_handed_on', $handing !== null && $handing['media'] !== null);
+        if ($this->media === null || $connection === null) {
+            throw new SiloKitException(ErrorCode::MediaUnavailable, 'Media cannot be fetched here.');
+        }
+        $secrets = [];
+        foreach (self::SECRETS[$connection['provider']] as $name) {
+            $secrets[$name] = $this->secret($connection, $name);
+        }
+        $claimed = $handing['claimed'];
+        try {
+            $media = $this->media->fetch($inboundId, $connection, $secrets, $handing['media'], $claimed, $cap);
+        } catch (SiloKitException|TransportFailure $e) {
+            $code = $e instanceof SiloKitException ? $e->errorCode->value : 'TRANSPORT_FAILURE';
+            $this->work->run($context, fn (WorkTransaction $tx) => $tx->audit()->record($context, 'FETCH_MEDIA', 'inbound_message', $row['inbound_id'],
+                AuditResult::Failed, $code, null, ['outcome' => $code]));
+            throw $e;
+        }
+        $this->work->run($context, fn (WorkTransaction $tx) => $tx->audit()->record($context, 'FETCH_MEDIA', 'inbound_message', $row['inbound_id'],
+            AuditResult::Success, null, null, ['outcome' => 'fetched'] + array_diff_key($media->toArray(), ['inbound_id' => 1])));
+
+        return $media;
+    }
+
     public function purgeClosed(SiloContext $context, int $limit = 500): int
     {
         if ($limit < 1 || $limit > 10000) {
             throw ContractViolation::validation('Purge 1–10000 records at a time.');
         }
-
-        return $this->work->run($context, function (WorkTransaction $tx) use ($context, $limit): int {
+        $pending = $this->work->run($context, function (WorkTransaction $tx) use ($context, $limit): array {
             $this->authorization->authorize(new PolicyRequest($context, 'PURGE', 'inbound_message', null), sensitive: true);
+
+            return $this->records->mediaToClean($tx, min($limit, 100));
+        });
+        foreach ($pending as $p) {
+            $this->cleanMedia($context, $p['inbound_id'], $p['connection_id'], $p['provider_message_ref']);
+        }
+
+        return $this->work->run($context, function (WorkTransaction $tx) use ($limit): int {
             $before = Timestamp::fromDateTime($this->clock->now()->value->modify('-' . $this->settings($tx)['retention_days'] . ' days'));
 
             return $this->records->purgeClosed($tx, $before, $limit);
@@ -339,8 +396,9 @@ final class ChannelService implements Channels, Conversations
         $row = ['inbound_id' => Id::generate(IdType::InboundMessage)->value, 'connection_id' => $c['connection_id'], 'silo_id' => $system->siloId->value,
             'provider' => $c['provider'], 'provider_message_ref' => $m['provider_message_ref'], 'sender_masked' => $sender->masked(),
             'sender_fingerprint' => $fingerprint, 'type' => $content['type'], 'provider_sent_at' => $m['provider_sent_at'], 'received_at' => $receivedAt,
-            'key_id' => $this->sealer->keyId()];
-        $row['sealed'] = $this->sealer->seal($row, $sender->value(), $content);
+            'key_id' => $this->sealer->keyId(),
+            'media_cleanup' => $content['type'] === 'image' && $c['provider'] === 'twilio' ? 'pending' : 'none'];
+        $row['sealed'] = $this->sealer->seal($row, $sender->value(), $content, $content['type'] === 'image' ? $m['media'] : null);
         if (!$this->records->insertInbound($tx, $row)) {
             return; // the provider sent it again
         }
@@ -395,25 +453,63 @@ final class ChannelService implements Channels, Conversations
 
             return;
         }
-        [$sender, $content] = $opened;
+        [$sender, $content, $media] = $opened;
         $handoff = new InboundHandoff(Id::of(IdType::InboundMessage, $row['inbound_id']), Id::of(IdType::Connection, $row['connection_id']), $context->siloId,
             $this->mode($context, $row['connection_id']), $content,
             ['channel' => 'whatsapp', 'phone' => $sender, 'asserted_at' => $this->clock->now()->toString(), 'provider_message_ref' => $row['provider_message_ref']],
             $row['provider_sent_at'], $row['attempts']);
+        $this->handing[$row['inbound_id']] = ['principal' => $context->principal->id()->value, 'media' => $media,
+            'claimed' => $content['type'] === 'image' ? $content['content_type'] : null];
         try {
             $handler->handle($handoff);
         } catch (\Throwable $e) {
+            unset($this->handing[$row['inbound_id']]);
             $why = 'The handler failed (' . (new \ReflectionClass($e))->getShortName() . ').';
-            $this->work->run($context, fn (WorkTransaction $tx) => $this->failed($tx, $context, $this->records->inbound($tx, $row['inbound_id']), $why));
+            $after = $this->work->run($context, fn (WorkTransaction $tx) => $this->failed($tx, $context, $this->records->inbound($tx, $row['inbound_id']), $why));
+            $this->cleanMediaOf($context, $after);
 
             return;
+        } finally {
+            unset($this->handing[$row['inbound_id']]);
         }
-        $this->work->run($context, function (WorkTransaction $tx) use ($context, $row): void {
+        $after = $this->work->run($context, function (WorkTransaction $tx) use ($context, $row): ?array {
             $current = $this->records->inbound($tx, $row['inbound_id']);
             if ($current !== null && $current['status'] === 'handed_on') {
-                $this->close($tx, $context, $current, 'handled');
+                return $this->close($tx, $context, $current, 'handled');
             }
+
+            return $current;
         });
+        $this->cleanMediaOf($context, $after);
+    }
+
+    /** After a close: Twilio's copy of an image is deleted now, or by purgeClosed later (D67 I7). @param array<string, mixed>|null $row */
+    private function cleanMediaOf(SiloContext $context, ?array $row): void
+    {
+        if ($row !== null && $row['closed_at'] !== null && $row['media_cleanup'] === 'pending') {
+            $this->cleanMedia($context, $row['inbound_id'], $row['connection_id'], $row['provider_message_ref']);
+        }
+    }
+
+    /** Best effort: a failure leaves the record `pending` for purgeClosed. */
+    private function cleanMedia(SiloContext $context, string $inboundId, string $connectionId, string $messageSid): void
+    {
+        if ($this->media === null) {
+            return;
+        }
+        try {
+            $c = $this->work->run($context, fn (WorkTransaction $tx): ?array => $this->records->connection($tx, $connectionId));
+            if ($c === null) {
+                return;
+            }
+            $this->media->deleteTwilioMedia(['account_sid' => $this->secret($c, 'account_sid'), 'auth_token' => $this->secret($c, 'auth_token')], $messageSid);
+            $this->work->run($context, function (WorkTransaction $tx) use ($context, $inboundId): void {
+                $this->records->updateInbound($tx, $inboundId, ['media_cleanup' => 'done']);
+                $tx->audit()->record($context, 'DELETE_MEDIA', 'inbound_message', $inboundId, AuditResult::Success, 'Deleted at the provider (D67 I7).');
+            });
+        } catch (\Throwable) {
+            // Left pending: purgeClosed tries again.
+        }
     }
 
     /** A failed hand-off: retry with backoff, or close `failed` (rule channels.handler-retry). @param array<string, mixed> $row */
@@ -508,11 +604,14 @@ final class ChannelService implements Channels, Conversations
         return \is_string($ref) && \is_string($this->vault[$ref] ?? null) && $this->vault[$ref] !== '' ? $this->vault[$ref] : '';
     }
 
-    /** @return array{flood_cap_per_minute: int, retention_days: int, reason: string} */
+    /** @return array{flood_cap_per_minute: int, retention_days: int, max_image_bytes: int, reason: string} */
     private function settings(WorkTransaction $tx): array
     {
-        return $this->records->settings($tx) ?? ['flood_cap_per_minute' => ChannelRules::DEFAULT_FLOOD_CAP_PER_MINUTE,
-            'retention_days' => ChannelRules::DEFAULT_RETENTION_DAYS, 'reason' => 'Defaults (D60).'];
+        $s = $this->records->settings($tx) ?? ['flood_cap_per_minute' => ChannelRules::DEFAULT_FLOOD_CAP_PER_MINUTE,
+            'retention_days' => ChannelRules::DEFAULT_RETENTION_DAYS, 'max_image_bytes' => null, 'reason' => 'Defaults (D60).'];
+        $s['max_image_bytes'] ??= ChannelRules::DEFAULT_MAX_IMAGE_BYTES;
+
+        return $s;
     }
 
     private function report(string $connectionId): void
@@ -550,6 +649,8 @@ final class ChannelService implements Channels, Conversations
             'reply' => ['type' => 'reply', 'reply_id' => mb_substr((string) $c['reply_id'], 0, 256), 'title' => mb_substr((string) $c['title'], 0, 256)],
             'location' => ['type' => 'location', 'latitude' => max(-90.0, min(90.0, (float) $c['latitude'])), 'longitude' => max(-180.0, min(180.0, (float) $c['longitude'])),
                 'name' => $c['name'] === null ? null : mb_substr((string) $c['name'], 0, 256)],
+            'image' => ['type' => 'image', 'content_type' => (string) $c['content_type'], 'size' => null,
+                'caption' => $c['caption'] === null ? null : mb_substr((string) $c['caption'], 0, 4096)],
             default => ['type' => 'unsupported', 'provider_type' => (string) $c['provider_type']],
         };
     }

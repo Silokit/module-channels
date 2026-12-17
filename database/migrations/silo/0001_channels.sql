@@ -51,6 +51,14 @@ CREATE TABLE channel_templates (
 );
 SELECT silokit_protect_table('channel_templates');
 
+-- Inbound types are a lookup table, not a CHECK (D69, the D49/D57/D61 pattern): a type the contracts add is one
+-- INSERT in a later migration; none is changed or removed. Global, the same in every Silo, and readable only.
+CREATE TABLE channel_inbound_types (
+    type text PRIMARY KEY CHECK (type ~ '^[a-z][a-z0-9_]{1,31}$')
+);
+INSERT INTO channel_inbound_types (type) VALUES ('text'), ('reply'), ('location'), ('unsupported');
+SELECT silokit_append_only('channel_inbound_types');
+
 CREATE TABLE channel_inbound (
     silo_id              text        NOT NULL DEFAULT silokit_current_silo(),
     inbound_id           text        PRIMARY KEY CHECK (inbound_id ~ '^inb_[0-9A-HJKMNP-TV-Z]{26}$'),
@@ -59,7 +67,7 @@ CREATE TABLE channel_inbound (
     provider_message_ref text        NOT NULL CHECK (char_length(provider_message_ref) BETWEEN 1 AND 200),
     sender_masked        text        NOT NULL CHECK (char_length(sender_masked) BETWEEN 1 AND 64),
     sender_fingerprint   text        NOT NULL CHECK (sender_fingerprint ~ '^(hmac-sha256:[0-9a-f]{64}|erased)$'),
-    type                 text        NOT NULL CHECK (type IN ('text', 'reply', 'location', 'unsupported')),
+    type                 text        NOT NULL REFERENCES channel_inbound_types (type),
     status               text        NOT NULL DEFAULT 'received'
                          CHECK (status IN ('received', 'handed_on', 'retrying', 'handled', 'capped', 'failed')),
     attempts             integer     NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 20),
